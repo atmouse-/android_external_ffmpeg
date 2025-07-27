@@ -18,6 +18,8 @@ LOCAL_SHARED_LIBRARIES +=	\
 	libva \
 	libva-android \
 	libdrm
+
+LOCAL_C_INCLUDES += hardware/intel/common/libva
 endif
 
 LOCAL_C_INCLUDES += bionic/libc/include
@@ -36,6 +38,8 @@ LOCAL_SHARED_LIBRARIES +=	\
 	libva \
 	libva-android \
 	libdrm
+
+LOCAL_C_INCLUDES += hardware/intel/common/libva
 endif
 
 LOCAL_C_INCLUDES += bionic/libc/include

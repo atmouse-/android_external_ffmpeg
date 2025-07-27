@@ -20,7 +20,11 @@ LOCAL_SHARED_LIBRARIES +=	\
 	libz \
 
 ifeq ($(CONFIG_VAAPI),yes)
-  LOCAL_SHARED_LIBRARIES += libva
+  LOCAL_SHARED_LIBRARIES += \
+	libva \
+	libva-android
+
+  LOCAL_C_INCLUDES += hardware/intel/common/libva
 endif
 
 ifeq ($(CONFIG_LIBDAV1D),yes)
@@ -44,7 +48,11 @@ LOCAL_SHARED_LIBRARIES +=	\
 	libz \
 
 ifeq ($(CONFIG_VAAPI),yes)
-  LOCAL_SHARED_LIBRARIES += libva
+  LOCAL_SHARED_LIBRARIES += \
+	libva \
+	libva-android
+
+  LOCAL_C_INCLUDES += hardware/intel/common/libva
 endif
 
 ifeq ($(CONFIG_LIBDAV1D),yes)
