@@ -146,6 +146,14 @@
 #undef HAVE_ARMV8
 #endif
 #define HAVE_ARMV8 1
+#ifdef HAVE_DOTPROD
+#undef HAVE_DOTPROD
+#endif
+#define HAVE_DOTPROD 0
+#ifdef HAVE_I8MM
+#undef HAVE_I8MM
+#endif
+#define HAVE_I8MM 0
 #ifdef HAVE_NEON
 #undef HAVE_NEON
 #endif
@@ -342,6 +350,14 @@
 #undef HAVE_ARMV8_EXTERNAL
 #endif
 #define HAVE_ARMV8_EXTERNAL 1
+#ifdef HAVE_DOTPROD_EXTERNAL
+#undef HAVE_DOTPROD_EXTERNAL
+#endif
+#define HAVE_DOTPROD_EXTERNAL 0
+#ifdef HAVE_I8MM_EXTERNAL
+#undef HAVE_I8MM_EXTERNAL
+#endif
+#define HAVE_I8MM_EXTERNAL 0
 #ifdef HAVE_NEON_EXTERNAL
 #undef HAVE_NEON_EXTERNAL
 #endif
@@ -538,6 +554,14 @@
 #undef HAVE_ARMV8_INLINE
 #endif
 #define HAVE_ARMV8_INLINE 1
+#ifdef HAVE_DOTPROD_INLINE
+#undef HAVE_DOTPROD_INLINE
+#endif
+#define HAVE_DOTPROD_INLINE 0
+#ifdef HAVE_I8MM_INLINE
+#undef HAVE_I8MM_INLINE
+#endif
+#define HAVE_I8MM_INLINE 0
 #ifdef HAVE_NEON_INLINE
 #undef HAVE_NEON_INLINE
 #endif
