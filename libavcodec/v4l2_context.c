@@ -31,6 +31,7 @@
 #include "libavcodec/avcodec.h"
 #include "decode.h"
 #include "v4l2_buffers.h"
+#include "v4l2_dma_pool.h"
 #include "v4l2_fmt.h"
 #include "v4l2_m2m.h"
 
@@ -54,6 +55,11 @@ static inline AVCodecContext *logger(V4L2Context *ctx)
     return ctx_to_m2mctx(ctx)->avctx;
 }
 
+static inline unsigned int v4l2_get_pixelformat(struct v4l2_format *fmt)
+{
+    return V4L2_TYPE_IS_MULTIPLANAR(fmt->type) ? fmt->fmt.pix_mp.pixelformat : fmt->fmt.pix.pixelformat;
+}
+
 static inline unsigned int v4l2_get_width(struct v4l2_format *fmt)
 {
     return V4L2_TYPE_IS_MULTIPLANAR(fmt->type) ? fmt->fmt.pix_mp.width : fmt->fmt.pix.width;
@@ -62,6 +68,11 @@ static inline unsigned int v4l2_get_width(struct v4l2_format *fmt)
 static inline unsigned int v4l2_get_height(struct v4l2_format *fmt)
 {
     return V4L2_TYPE_IS_MULTIPLANAR(fmt->type) ? fmt->fmt.pix_mp.height : fmt->fmt.pix.height;
+}
+
+static inline unsigned int v4l2_get_field(struct v4l2_format *fmt)
+{
+    return V4L2_TYPE_IS_MULTIPLANAR(fmt->type) ? fmt->fmt.pix_mp.field : fmt->fmt.pix.field;
 }
 
 static AVRational v4l2_get_sar(V4L2Context *ctx)
@@ -82,20 +93,52 @@ static AVRational v4l2_get_sar(V4L2Context *ctx)
     return sar;
 }
 
-static inline unsigned int v4l2_resolution_changed(V4L2Context *ctx, struct v4l2_format *fmt2)
+static int v4l2_get_ctrl(int fd, int id, int *value)
+{
+    struct v4l2_queryctrl qctrl;
+    struct v4l2_control ctrl;
+    int ret;
+
+    memset(&qctrl, 0, sizeof(qctrl));
+    qctrl.id = id;
+    ret = ioctl(fd, VIDIOC_QUERYCTRL, &qctrl);
+    if (ret < 0)
+        return -EINTR;
+
+    memset(&ctrl, 0, sizeof(ctrl));
+    ctrl.id = id;
+    ret = ioctl(fd, VIDIOC_G_CTRL, &ctrl);
+    if (ret < 0)
+        return -EINTR;
+
+    if (value)
+        *value = ctrl.value;
+
+    return 0;
+}
+
+static inline unsigned int v4l2_resolution_changed(V4L2Context *ctx, struct v4l2_format *fmt2, int min_buffers)
 {
     struct v4l2_format *fmt1 = &ctx->format;
     int ret =  V4L2_TYPE_IS_MULTIPLANAR(ctx->type) ?
+        fmt1->fmt.pix_mp.pixelformat != fmt2->fmt.pix_mp.pixelformat ||
         fmt1->fmt.pix_mp.width != fmt2->fmt.pix_mp.width ||
         fmt1->fmt.pix_mp.height != fmt2->fmt.pix_mp.height
         :
+        fmt1->fmt.pix.pixelformat != fmt2->fmt.pix.pixelformat ||
         fmt1->fmt.pix.width != fmt2->fmt.pix.width ||
         fmt1->fmt.pix.height != fmt2->fmt.pix.height;
 
+    if (min_buffers && ctx->num_buffers < min_buffers + V4L2_EXTRA_BUFFERING) {
+        ret = 1;
+    }
+
     if (ret)
-        av_log(logger(ctx), AV_LOG_DEBUG, "%s changed (%dx%d) -> (%dx%d)\n",
+        av_log(logger(ctx), AV_LOG_DEBUG, "%s changed (%s %dx%d) -> (%s %dx%d)\n",
             ctx->name,
+            av_fourcc2str(v4l2_get_pixelformat(fmt1)),
             v4l2_get_width(fmt1), v4l2_get_height(fmt1),
+            av_fourcc2str(v4l2_get_pixelformat(fmt2)),
             v4l2_get_width(fmt2), v4l2_get_height(fmt2));
 
     return ret;
@@ -179,6 +222,8 @@ static int v4l2_handle_event(V4L2Context *ctx)
     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
     struct v4l2_format cap_fmt = s->capture.format;
     struct v4l2_event evt = { 0 };
+    int min_buffers = 0;
+    V4L2m2mPriv *priv = s->avctx->priv_data;
     int ret;
 
     ret = ioctl(s->fd, VIDIOC_DQEVENT, &evt);
@@ -187,10 +232,6 @@ static int v4l2_handle_event(V4L2Context *ctx)
         return 0;
     }
 
-    if (evt.type == V4L2_EVENT_EOS) {
-        ctx->done = 1;
-        return 0;
-    }
 
     if (evt.type != V4L2_EVENT_SOURCE_CHANGE)
         return 0;
@@ -201,10 +242,25 @@ static int v4l2_handle_event(V4L2Context *ctx)
         return 0;
     }
 
-    if (v4l2_resolution_changed(&s->capture, &cap_fmt)) {
+    if (V4L2_TYPE_IS_MULTIPLANAR(s->capture.type)) {
+        s->capture.format.fmt.pix_mp.colorspace = cap_fmt.fmt.pix_mp.colorspace;
+        s->capture.format.fmt.pix_mp.ycbcr_enc = cap_fmt.fmt.pix_mp.ycbcr_enc;
+        s->capture.format.fmt.pix_mp.xfer_func = cap_fmt.fmt.pix_mp.xfer_func;
+        s->capture.format.fmt.pix_mp.quantization = cap_fmt.fmt.pix_mp.quantization;
+    } else {
+        s->capture.format.fmt.pix.colorspace = cap_fmt.fmt.pix.colorspace;
+        s->capture.format.fmt.pix.ycbcr_enc = cap_fmt.fmt.pix.ycbcr_enc;
+        s->capture.format.fmt.pix.xfer_func = cap_fmt.fmt.pix.xfer_func;
+        s->capture.format.fmt.pix.quantization = cap_fmt.fmt.pix.quantization;
+    }
+
+    v4l2_get_ctrl(s->fd, V4L2_CID_MIN_BUFFERS_FOR_CAPTURE, &min_buffers);
+
+    if (v4l2_resolution_changed(&s->capture, &cap_fmt, min_buffers) || (priv->dsl_frame_width && priv->dsl_frame_height)) {
         s->capture.height = v4l2_get_height(&cap_fmt);
         s->capture.width = v4l2_get_width(&cap_fmt);
         s->capture.sample_aspect_ratio = v4l2_get_sar(&s->capture);
+        s->capture.field = v4l2_get_field(&cap_fmt);
     } else {
         v4l2_start_decode(ctx);
         return 0;
@@ -410,19 +466,31 @@ dequeue:
         }
 
         avbuf = &ctx->buffers[buf.index];
-        avbuf->status = V4L2BUF_AVAILABLE;
         avbuf->buf = buf;
         if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
             memcpy(avbuf->planes, planes, sizeof(planes));
             avbuf->buf.m.planes = avbuf->planes;
         }
+        if (V4L2_MEM_IS_DMABUF(avbuf) && ctx_to_m2mctx(ctx)->avctx->pix_fmt != AV_PIX_FMT_DRM_PRIME)
+            ff_v4l2_dmabuf_sync_to_cpu(avbuf);
+        else
+            avbuf->status = V4L2BUF_AVAILABLE;
         return avbuf;
     }
 
     return NULL;
 }
 
-static V4L2Buffer* v4l2_getfree_v4l2buf(V4L2Context *ctx)
+void bump_output_buffers(V4L2Context *ctx)
+{
+    if (!V4L2_TYPE_IS_OUTPUT(ctx->type))
+        return;
+
+    do {
+    } while (v4l2_dequeue_v4l2buf(ctx, 0));
+}
+
+V4L2Buffer* ff_v4l2_get_free_buffer(V4L2Context *ctx)
 {
     int timeout = 0; /* return when no more buffers to dequeue */
     int i;
@@ -444,7 +512,7 @@ static V4L2Buffer* v4l2_getfree_v4l2buf(V4L2Context *ctx)
 static int v4l2_release_buffers(V4L2Context* ctx)
 {
     struct v4l2_requestbuffers req = {
-        .memory = V4L2_MEMORY_MMAP,
+        .memory = ctx->memory,
         .type = ctx->type,
         .count = 0, /* 0 -> unmaps buffers from the driver */
     };
@@ -455,29 +523,48 @@ static int v4l2_release_buffers(V4L2Context* ctx)
 
         for (j = 0; j < buffer->num_planes; j++) {
             struct V4L2Plane_info *p = &buffer->plane_info[j];
-            if (p->mm_addr && p->length)
-                if (munmap(p->mm_addr, p->length) < 0)
-                    av_log(logger(ctx), AV_LOG_ERROR, "%s unmap plane (%s))\n", ctx->name, av_err2str(AVERROR(errno)));
+            if (V4L2_MEM_IS_MMAP(buffer)) {
+                if (p->mm_addr && p->length)
+                    if (munmap(p->mm_addr, p->length) < 0)
+                        av_log(logger(ctx), AV_LOG_ERROR, "%s unmap plane (%s))\n", ctx->name, av_err2str(AVERROR(errno)));
+                if (p->dmafd >= 0) {
+                    close(p->dmafd);
+                    p->dmafd = -1;
+                }
+            }
         }
     }
 
     return ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_REQBUFS, &req);
 }
 
-static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat pixfmt)
+static inline int v4l2_try_raw_format(V4L2Context* ctx, enum AVPixelFormat *pixfmt)
 {
     struct v4l2_format *fmt = &ctx->format;
     uint32_t v4l2_fmt;
     int ret;
 
-    v4l2_fmt = ff_v4l2_format_avfmt_to_v4l2(pixfmt);
-    if (!v4l2_fmt)
-        return AVERROR(EINVAL);
+    v4l2_fmt = ff_v4l2_format_avfmt_to_v4l2(*pixfmt);
+    if (!v4l2_fmt) {
+        /* Try to find v4l2 compatible format */
+        enum AVPixelFormat v4l2_avfmt = ff_v4l2_format_avfmt_adjust(*pixfmt);
+        if (v4l2_avfmt == AV_PIX_FMT_NONE) {
+            return AVERROR(EINVAL);
+        } else {
+            *pixfmt = v4l2_avfmt;
+            v4l2_fmt = ff_v4l2_format_avfmt_to_v4l2(*pixfmt);
+            if (!v4l2_fmt)
+                return AVERROR(EINVAL);
+        }
+    }
 
-    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type))
+    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
         fmt->fmt.pix_mp.pixelformat = v4l2_fmt;
-    else
+        fmt->fmt.pix_mp.field = ctx->field;
+    } else {
         fmt->fmt.pix.pixelformat = v4l2_fmt;
+        fmt->fmt.pix.field = ctx->field;
+    }
 
     fmt->type = ctx->type;
 
@@ -498,9 +585,11 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
     fdesc.type = ctx->type;
 
     if (pixfmt != AV_PIX_FMT_NONE) {
-        ret = v4l2_try_raw_format(ctx, pixfmt);
-        if (!ret)
+        ret = v4l2_try_raw_format(ctx, &pixfmt);
+        if (!ret) {
+            *p = pixfmt;
             return 0;
+        }
     }
 
     for (;;) {
@@ -509,7 +598,7 @@ static int v4l2_get_raw_format(V4L2Context* ctx, enum AVPixelFormat *p)
             return AVERROR(EINVAL);
 
         pixfmt = ff_v4l2_format_v4l2_to_avfmt(fdesc.pixelformat, AV_CODEC_ID_RAWVIDEO);
-        ret = v4l2_try_raw_format(ctx, pixfmt);
+        ret = v4l2_try_raw_format(ctx, &pixfmt);
         if (ret){
             fdesc.index++;
             continue;
@@ -588,7 +677,7 @@ int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* frame)
         return 0;
     }
 
-    avbuf = v4l2_getfree_v4l2buf(ctx);
+    avbuf = ff_v4l2_get_free_buffer(ctx);
     if (!avbuf)
         return AVERROR(EAGAIN);
 
@@ -613,7 +702,7 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt)
         return 0;
     }
 
-    avbuf = v4l2_getfree_v4l2buf(ctx);
+    avbuf = ff_v4l2_get_free_buffer(ctx);
     if (!avbuf)
         return AVERROR(EAGAIN);
 
@@ -644,7 +733,7 @@ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
     return ff_v4l2_buffer_buf_to_avframe(frame, avbuf);
 }
 
-int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt)
+int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt, int timeout)
 {
     V4L2Buffer *avbuf;
 
@@ -653,7 +742,7 @@ int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt)
      *  1. encoded packet available
      *  2. an input buffer ready to be dequeued
      */
-    avbuf = v4l2_dequeue_v4l2buf(ctx, -1);
+    avbuf = v4l2_dequeue_v4l2buf(ctx, timeout);
     if (!avbuf) {
         if (ctx->done)
             return AVERROR_EOF;
@@ -693,7 +782,63 @@ int ff_v4l2_context_get_format(V4L2Context* ctx, int probe)
 
 int ff_v4l2_context_set_format(V4L2Context* ctx)
 {
+    uint32_t bpp;
+    if (V4L2_TYPE_IS_MULTIPLANAR(ctx->format.type)) {
+        for (int i = 0; i< ctx->format.fmt.pix_mp.num_planes; i++) {
+            struct v4l2_pix_format_mplane *mp = &ctx->format.fmt.pix_mp;
+            bpp = GetRowBpp(mp->pixelformat, i);
+            mp->plane_fmt[i].bytesperline = (((mp->width * bpp) >> 3) + 63) & ~63; // Align to 64 bytes
+        }
+    } else {
+        bpp = GetRowBpp(ctx->format.fmt.pix.pixelformat, 0);
+        ctx->format.fmt.pix.bytesperline = (((ctx->format.fmt.pix.width * bpp) >> 3) + 63) & ~63;
+    }
+
     return ioctl(ctx_to_m2mctx(ctx)->fd, VIDIOC_S_FMT, &ctx->format);
+}
+
+int ff_v4l2_context_init_hw_ctx(V4L2Context *ctx) {
+    AVHWFramesContext *hwframes;
+    int ret;
+
+    if (!ctx->support_dma_buf)
+        return AVERROR(EINVAL);
+
+    ctx->hwdevice = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_DRM);
+    if (!ctx->hwdevice) {
+        ret = AVERROR(ENOMEM);
+        goto fail;
+    }
+
+    ret = av_hwdevice_ctx_init(ctx->hwdevice);
+    if (ret < 0)
+        goto  fail;
+
+    ctx->hwframes = av_hwframe_ctx_alloc(ctx->hwdevice);
+    if (!ctx->hwframes) {
+        ret = AVERROR(ENOMEM);
+        goto fail;
+    }
+
+    hwframes = (AVHWFramesContext*)ctx->hwframes->data;
+    hwframes->format = AV_PIX_FMT_DRM_PRIME;
+    hwframes->sw_format = ctx->av_pix_fmt;
+    hwframes->width = ctx->width;
+    hwframes->height = ctx->height;
+    ret = av_hwframe_ctx_init(ctx->hwframes);
+    if (ret < 0)
+        goto fail;
+
+    return 0;
+fail:
+    ff_v4l2_context_uninit_hw_ctx(ctx);
+    ctx->support_dma_buf = 0;
+    return ret;
+}
+
+void ff_v4l2_context_uninit_hw_ctx(V4L2Context *ctx) {
+    av_buffer_unref(&ctx->hwframes);
+    av_buffer_unref(&ctx->hwdevice);
 }
 
 void ff_v4l2_context_release(V4L2Context* ctx)
@@ -707,12 +852,19 @@ void ff_v4l2_context_release(V4L2Context* ctx)
     if (ret)
         av_log(logger(ctx), AV_LOG_WARNING, "V4L2 failed to unmap the %s buffers\n", ctx->name);
 
+    if (ctx->dma_pool)
+        ff_v4l2_destory_dmapool(ctx->dma_pool);
+    ctx->dma_pool = NULL;
+
     av_freep(&ctx->buffers);
+    ff_v4l2_context_uninit_hw_ctx(ctx);
 }
 
 int ff_v4l2_context_init(V4L2Context* ctx)
 {
     V4L2m2mContext *s = ctx_to_m2mctx(ctx);
+    int min_buffers = 0;
+    int max_buffers = INT_MAX;
     struct v4l2_requestbuffers req;
     int ret, i;
 
@@ -725,10 +877,35 @@ int ff_v4l2_context_init(V4L2Context* ctx)
     if (ret)
         av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_G_FMT failed\n", ctx->name);
 
+    if (!V4L2_TYPE_IS_OUTPUT(ctx->type)) {
+        v4l2_get_ctrl(s->fd, V4L2_CID_MIN_BUFFERS_FOR_CAPTURE, &min_buffers);
+        max_buffers = MAX_CAPTURE_SPACE / (ctx->width * ctx->height);
+    } else {
+        v4l2_get_ctrl(s->fd, V4L2_CID_MIN_BUFFERS_FOR_OUTPUT, &min_buffers);
+    }
+
+    min_buffers += V4L2_EXTRA_BUFFERING;
+
     memset(&req, 0, sizeof(req));
-    req.count = ctx->num_buffers;
-    req.memory = V4L2_MEMORY_MMAP;
+    req.count = (ctx->num_buffers < max_buffers) ? ctx->num_buffers : max_buffers;
+    req.count = (req.count > min_buffers) ? req.count : min_buffers;
     req.type = ctx->type;
+    ctx->memory = V4L2_MEMORY_MMAP;
+    /*
+     * we just allocate dmabuf for capture now.
+     */
+    if (!V4L2_TYPE_IS_OUTPUT(ctx->type)) {
+        if (av_codec_is_encoder(s->avctx->codec)) {
+            ctx->dma_pool = ff_v4l2_allocate_dmapool(ctx, req.count, V4L2_DMAPOOL_AUTO_GROW);
+            if (ctx->dma_pool)
+                ctx->memory = V4L2_MEMORY_DMABUF;
+        } else {
+            ctx->dma_pool = ff_v4l2_allocate_dmapool(ctx, req.count, V4L2_DMAPOOL_FIX_MAP);
+            if (ctx->dma_pool)
+                ctx->memory = V4L2_MEMORY_DMABUF;
+        }
+    }
+    req.memory = ctx->memory;
     ret = ioctl(s->fd, VIDIOC_REQBUFS, &req);
     if (ret < 0) {
         av_log(logger(ctx), AV_LOG_ERROR, "%s VIDIOC_REQBUFS failed: %s\n", ctx->name, strerror(errno));
@@ -742,6 +919,7 @@ int ff_v4l2_context_init(V4L2Context* ctx)
         return AVERROR(ENOMEM);
     }
 
+    ctx->support_dma_buf = 1;
     for (i = 0; i < req.count; i++) {
         ctx->buffers[i].context = ctx;
         ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);

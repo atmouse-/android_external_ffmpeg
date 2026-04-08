@@ -526,6 +526,7 @@ typedef struct HEVCContext {
 
     // NoRaslOutputFlag associated with the last IRAP frame
     int no_rasl_output_flag;
+    int sps_switched;
 
     HEVCPredContext hpc;
     HEVCDSPContext hevcdsp;

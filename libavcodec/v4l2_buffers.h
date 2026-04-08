@@ -31,11 +31,17 @@
 #include "libavutil/frame.h"
 #include "packet.h"
 
+#define PTS_NEGATIVE_FLAG (1)
+#define TS_SEC_SHIFT (1)
+
 enum V4L2Buffer_status {
     V4L2BUF_AVAILABLE,
     V4L2BUF_IN_DRIVER,
     V4L2BUF_RET_USER,
 };
+
+typedef struct V4L2DmabufPool V4L2DmabufPool;
+typedef struct V4L2Dmabuf V4L2Dmabuf;
 
 /**
  * V4L2Buffer (wrapper for v4l2_buffer management)
@@ -55,9 +61,12 @@ typedef struct V4L2Buffer {
         int bytesperline;
         void * mm_addr;
         size_t length;
+        int dmafd;
+        int offset;
     } plane_info[VIDEO_MAX_PLANES];
 
     int num_planes;
+    int total_length;
 
     /* the v4l2_buffer buf.m.planes pointer uses the planes[] mem */
     struct v4l2_buffer buf;
@@ -66,6 +75,9 @@ typedef struct V4L2Buffer {
     int flags;
     enum V4L2Buffer_status status;
 
+    AVBufferRef *hwctx_ref;
+
+    V4L2Dmabuf* dmabuf;
 } V4L2Buffer;
 
 /**
@@ -130,5 +142,6 @@ int ff_v4l2_buffer_initialize(V4L2Buffer* avbuf, int index);
  */
 int ff_v4l2_buffer_enqueue(V4L2Buffer* avbuf);
 
+void v4l2_set_color_parameters(struct V4L2Context *ctx, int color_primaries, int colorspace, int color_range, int color_trc);
 
 #endif // AVCODEC_V4L2_BUFFERS_H

@@ -559,6 +559,31 @@ static int vaapi_hevc_decode_slice(AVCodecContext *avctx,
     return 0;
 }
 
+static int vaapi_hevc_decode_params(AVCodecContext *avctx,
+                                   int type,
+                                   const uint8_t  *buffer,
+                                   uint32_t        size)
+{
+#if (VA_MAJOR_VERSION == 1 && VA_MINOR_VERSION == 22 && VA_MICRO_VERSION == 1)
+    const HEVCContext *h = avctx->priv_data;
+
+    if (type == HEVC_NAL_SPS && h->ref) {
+        VAAPIDecodePictureHEVC *pic = h->ref->hwaccel_picture_private;
+        int err;
+
+        err = ff_vaapi_decode_make_param_buffer(avctx, &pic->pic,
+                                                VASequenceParameterBufferType,
+                                                buffer, size);
+        if (err < 0) {
+            ff_vaapi_decode_cancel(avctx, &pic->pic);
+            return err;
+        }
+    }
+#endif
+
+    return 0;
+}
+
 static int ptl_convert(const PTLCommon *general_ptl, H265RawProfileTierLevel *h265_raw_ptl)
 {
     h265_raw_ptl->general_profile_space = general_ptl->profile_space;
@@ -663,6 +688,7 @@ const FFHWAccel ff_hevc_vaapi_hwaccel = {
     .start_frame          = vaapi_hevc_start_frame,
     .end_frame            = vaapi_hevc_end_frame,
     .decode_slice         = vaapi_hevc_decode_slice,
+    .decode_params        = vaapi_hevc_decode_params,
     .frame_priv_data_size = sizeof(VAAPIDecodePictureHEVC),
     .init                 = ff_vaapi_decode_init,
     .uninit               = ff_vaapi_decode_uninit,

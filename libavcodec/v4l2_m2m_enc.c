@@ -37,6 +37,10 @@
 
 #define MPEG_CID(x) V4L2_CID_MPEG_VIDEO_##x
 #define MPEG_VIDEO(x) V4L2_MPEG_VIDEO_##x
+#define H264_CID(x) V4L2_CID_MPEG_VIDEO_H264_##x
+#define HEVC_CID(x) V4L2_CID_MPEG_VIDEO_HEVC_##x
+#define JPEG_CID(x) V4L2_CID_JPEG_##x
+#define MVE_VIDEO(x) V4L2_CID_MVE_VIDEO_##x
 
 static inline void v4l2_set_timeperframe(V4L2m2mContext *s, unsigned int num, unsigned int den)
 {
@@ -71,6 +75,21 @@ static inline void v4l2_set_ext_ctrl(V4L2m2mContext *s, unsigned int id, signed 
         av_log(s->avctx, AV_LOG_DEBUG, "Encoder: %s = %d\n", name, value);
 }
 
+static inline void v4l2_set_ctrl(V4L2m2mContext *s, unsigned int id, signed int value, const char *name, int log_warning)
+{
+    struct v4l2_control control;
+
+    memset(&control, 0, sizeof(control));
+    control.id = id;
+    control.value = value;
+
+    if (ioctl(s->fd, VIDIOC_S_CTRL, &control) < 0)
+        av_log(s->avctx, log_warning || errno != EINVAL ? AV_LOG_WARNING : AV_LOG_DEBUG,
+               "Failed to set %s: %s\n", name, strerror(errno));
+    else
+        av_log(s->avctx, AV_LOG_DEBUG, "Encoder: %s = %d\n", name, value);
+}
+
 static inline int v4l2_get_ext_ctrl(V4L2m2mContext *s, unsigned int id, signed int *value, const char *name, int log_warning)
 {
     struct v4l2_ext_controls ctrls = { { 0 } };
@@ -97,33 +116,6 @@ static inline int v4l2_get_ext_ctrl(V4L2m2mContext *s, unsigned int id, signed i
     return 0;
 }
 
-static inline unsigned int v4l2_h264_profile_from_ff(int p)
-{
-    static const struct h264_profile  {
-        unsigned int ffmpeg_val;
-        unsigned int v4l2_val;
-    } profile[] = {
-        { AV_PROFILE_H264_CONSTRAINED_BASELINE, MPEG_VIDEO(H264_PROFILE_CONSTRAINED_BASELINE) },
-        { AV_PROFILE_H264_HIGH_444_PREDICTIVE, MPEG_VIDEO(H264_PROFILE_HIGH_444_PREDICTIVE) },
-        { AV_PROFILE_H264_HIGH_422_INTRA, MPEG_VIDEO(H264_PROFILE_HIGH_422_INTRA) },
-        { AV_PROFILE_H264_HIGH_444_INTRA, MPEG_VIDEO(H264_PROFILE_HIGH_444_INTRA) },
-        { AV_PROFILE_H264_HIGH_10_INTRA, MPEG_VIDEO(H264_PROFILE_HIGH_10_INTRA) },
-        { AV_PROFILE_H264_HIGH_422, MPEG_VIDEO(H264_PROFILE_HIGH_422) },
-        { AV_PROFILE_H264_BASELINE, MPEG_VIDEO(H264_PROFILE_BASELINE) },
-        { AV_PROFILE_H264_EXTENDED, MPEG_VIDEO(H264_PROFILE_EXTENDED) },
-        { AV_PROFILE_H264_HIGH_10, MPEG_VIDEO(H264_PROFILE_HIGH_10) },
-        { AV_PROFILE_H264_MAIN, MPEG_VIDEO(H264_PROFILE_MAIN) },
-        { AV_PROFILE_H264_HIGH, MPEG_VIDEO(H264_PROFILE_HIGH) },
-    };
-    int i;
-
-    for (i = 0; i < FF_ARRAY_ELEMS(profile); i++) {
-        if (profile[i].ffmpeg_val == p)
-            return profile[i].v4l2_val;
-    }
-    return AVERROR(ENOENT);
-}
-
 static inline int v4l2_mpeg4_profile_from_ff(int p)
 {
     static const struct mpeg4_profile {
@@ -145,21 +137,6 @@ static inline int v4l2_mpeg4_profile_from_ff(int p)
     return AVERROR(ENOENT);
 }
 
-static int v4l2_check_b_frame_support(V4L2m2mContext *s)
-{
-    if (s->avctx->max_b_frames)
-        av_log(s->avctx, AV_LOG_WARNING, "Encoder does not support b-frames yet\n");
-
-    v4l2_set_ext_ctrl(s, MPEG_CID(B_FRAMES), 0, "number of B-frames", 0);
-    v4l2_get_ext_ctrl(s, MPEG_CID(B_FRAMES), &s->avctx->max_b_frames, "number of B-frames", 0);
-    if (s->avctx->max_b_frames == 0)
-        return 0;
-
-    avpriv_report_missing_feature(s->avctx, "DTS/PTS calculation for V4L2 encoding");
-
-    return AVERROR_PATCHWELCOME;
-}
-
 static inline void v4l2_subscribe_eos_event(V4L2m2mContext *s)
 {
     struct v4l2_event_subscription sub;
@@ -174,17 +151,20 @@ static inline void v4l2_subscribe_eos_event(V4L2m2mContext *s)
 static int v4l2_prepare_encoder(V4L2m2mContext *s)
 {
     AVCodecContext *avctx = s->avctx;
+    V4L2m2mPriv *priv = avctx->priv_data;
     int qmin_cid, qmax_cid, qmin, qmax;
-    int ret, val;
+    int val;
+    int aligned_width, aligned_height;
 
     /**
      * requirements
      */
     v4l2_subscribe_eos_event(s);
 
-    ret = v4l2_check_b_frame_support(s);
-    if (ret)
-        return ret;
+    if (avctx->codec_id == AV_CODEC_ID_MJPEG) {
+        v4l2_set_ctrl(s, JPEG_CID(COMPRESSION_QUALITY), avctx->global_quality, "image quality", 1);
+        return 0;
+    }
 
     /**
      * settingss
@@ -194,29 +174,68 @@ static int v4l2_prepare_encoder(V4L2m2mContext *s)
 
     /* set ext ctrls */
     v4l2_set_ext_ctrl(s, MPEG_CID(HEADER_MODE), MPEG_VIDEO(HEADER_MODE_SEPARATE), "header mode", 0);
-    v4l2_set_ext_ctrl(s, MPEG_CID(BITRATE) , avctx->bit_rate, "bit rate", 1);
-    v4l2_set_ext_ctrl(s, MPEG_CID(FRAME_RC_ENABLE), 1, "frame level rate control", 0);
-    v4l2_set_ext_ctrl(s, MPEG_CID(GOP_SIZE), avctx->gop_size,"gop size", 1);
+    v4l2_set_ext_ctrl(s, MPEG_CID(FRAME_RC_ENABLE), priv->rc_enable, "enable frame level rate control", 1);
+    v4l2_set_ext_ctrl(s, MPEG_CID(BITRATE_MODE), priv->rc_mode, "rate control mode", 1);
+    v4l2_set_ext_ctrl(s, MPEG_CID(BITRATE), avctx->bit_rate, "bit rate", 1);
+    v4l2_set_ext_ctrl(s, MPEG_CID(BITRATE_PEAK), avctx->rc_max_rate, "peak bit rate", 1);
+    v4l2_set_ext_ctrl(s, MPEG_CID(GOP_SIZE), priv->gop_size,"gop size", 1);
 
     av_log(avctx, AV_LOG_DEBUG,
         "Encoder Context: id (%d), profile (%d), frame rate(%d/%d), number b-frames (%d), "
         "gop size (%d), bit rate (%"PRId64"), qmin (%d), qmax (%d)\n",
         avctx->codec_id, avctx->profile, avctx->framerate.num, avctx->framerate.den,
-        avctx->max_b_frames, avctx->gop_size, avctx->bit_rate, avctx->qmin, avctx->qmax);
+        priv->max_b_frames, priv->gop_size, avctx->bit_rate, avctx->qmin, avctx->qmax);
 
     switch (avctx->codec_id) {
     case AV_CODEC_ID_H264:
-        if (avctx->profile != AV_PROFILE_UNKNOWN) {
-            val = v4l2_h264_profile_from_ff(avctx->profile);
-            if (val < 0)
-                av_log(avctx, AV_LOG_WARNING, "h264 profile not found\n");
-            else
-                v4l2_set_ext_ctrl(s, MPEG_CID(H264_PROFILE), val, "h264 profile", 1);
-        }
+        v4l2_set_ext_ctrl(s, MPEG_CID(H264_PROFILE), priv->profile, "h264 profile", 1);
+        v4l2_set_ext_ctrl(s, MPEG_CID(H264_LEVEL),  priv->level, "h264 level", 1);
         qmin_cid = MPEG_CID(H264_MIN_QP);
         qmax_cid = MPEG_CID(H264_MAX_QP);
-        qmin = 0;
-        qmax = 51;
+        qmin = priv->qmin;
+        qmax = priv->qmax;
+        v4l2_set_ext_ctrl(s, H264_CID(I_FRAME_QP), (priv->qpi) ? priv->qpi : priv->qp, "qpi", 1);
+        v4l2_set_ext_ctrl(s, H264_CID(P_FRAME_QP), (priv->qpp) ? priv->qpp : priv->qp, "qpp", 1);
+        v4l2_set_ext_ctrl(s, H264_CID(B_FRAME_QP), (priv->qpb) ? priv->qpb : priv->qp, "qpb", 1);
+        v4l2_set_ext_ctrl(s, MVE_VIDEO(GOP_TYPE),  priv->gop_type, "gop type", 1);
+        v4l2_set_ext_ctrl(s, MPEG_CID(B_FRAMES), priv->max_b_frames, "max b frames", 1);
+        if (priv->max_b_frames && priv->gop_type != MVX_GOP_TYPE_LOW_DELAY) {
+            avctx->has_b_frames = priv->max_b_frames;
+            s->bframe_delay_time = (priv->gop_type == MVX_GOP_TYPE_PYRAMID)? 2 : 1;
+        }
+        if (avctx->rc_buffer_size)
+            v4l2_set_ext_ctrl(s, MVE_VIDEO(HRD_BUFFER_SIZE), avctx->rc_buffer_size, "vbv buffer size", 1);
+        if (avctx->slices) {
+            aligned_width = (avctx->width + 16) & ~16;
+            aligned_height = (avctx->height + 16) & ~16;
+            v4l2_set_ext_ctrl(s, MPEG_CID(MULTI_SLICE_MODE),  V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_MB, "slice mode", 1);
+            v4l2_set_ext_ctrl(s, MPEG_CID(MULTI_SLICE_MAX_MB), ((aligned_width * aligned_height) >> 8) /  avctx->slices, "slice mode", 1);
+        }
+        break;
+    case AV_CODEC_ID_HEVC:
+        v4l2_set_ext_ctrl(s, MPEG_CID(HEVC_PROFILE), priv->profile, "hevc profile", 1);
+        v4l2_set_ext_ctrl(s, MPEG_CID(HEVC_LEVEL), priv->level, "hevc level", 1);
+        qmin_cid = MPEG_CID(HEVC_MIN_QP);
+        qmax_cid = MPEG_CID(HEVC_MAX_QP);
+        qmin = priv->qmin;
+        qmax = priv->qmax;
+        v4l2_set_ext_ctrl(s, HEVC_CID(I_FRAME_QP), (priv->qpi) ? priv->qpi : priv->qp, "qpi", 1);
+        v4l2_set_ext_ctrl(s, HEVC_CID(P_FRAME_QP), (priv->qpp) ? priv->qpp : priv->qp, "qpp", 1);
+        v4l2_set_ext_ctrl(s, HEVC_CID(B_FRAME_QP), (priv->qpb) ? priv->qpb : priv->qp, "qpb", 1);
+        v4l2_set_ext_ctrl(s, MVE_VIDEO(GOP_TYPE), priv->gop_type, "gop type", 1);
+        v4l2_set_ext_ctrl(s, MPEG_CID(B_FRAMES), priv->max_b_frames, "max b frames", 1);
+        if (priv->max_b_frames && priv->gop_type != MVX_GOP_TYPE_LOW_DELAY) {
+            avctx->has_b_frames = priv->max_b_frames;
+            s->bframe_delay_time = (priv->gop_type == MVX_GOP_TYPE_PYRAMID)? 2 : 1;
+        }
+        if (avctx->rc_buffer_size)
+            v4l2_set_ext_ctrl(s, MVE_VIDEO(HRD_BUFFER_SIZE), avctx->rc_buffer_size, "vbv buffer size", 1);
+        if (avctx->slices) {
+            aligned_width = (avctx->width + 64) & ~64;
+            aligned_height = (avctx->height + 64) & ~64;
+            v4l2_set_ext_ctrl(s, MPEG_CID(MULTI_SLICE_MODE),  V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_MB, "slice mode", 1);
+            v4l2_set_ext_ctrl(s, MPEG_CID(MULTI_SLICE_MAX_MB), ((aligned_width * aligned_height) >> 12) /  avctx->slices, "slice mode", 1);
+        }
         break;
     case AV_CODEC_ID_MPEG4:
         if (avctx->profile != AV_PROFILE_UNKNOWN) {
@@ -230,8 +249,8 @@ static int v4l2_prepare_encoder(V4L2m2mContext *s)
         qmax_cid = MPEG_CID(MPEG4_MAX_QP);
         if (avctx->flags & AV_CODEC_FLAG_QPEL)
             v4l2_set_ext_ctrl(s, MPEG_CID(MPEG4_QPEL), 1, "qpel", 1);
-        qmin = 1;
-        qmax = 31;
+        qmin = priv->qmin;
+        qmax = priv->qmax;
         break;
     case AV_CODEC_ID_H263:
         qmin_cid = MPEG_CID(H263_MIN_QP);
@@ -242,8 +261,8 @@ static int v4l2_prepare_encoder(V4L2m2mContext *s)
     case AV_CODEC_ID_VP8:
         qmin_cid = MPEG_CID(VPX_MIN_QP);
         qmax_cid = MPEG_CID(VPX_MAX_QP);
-        qmin = 0;
-        qmax = 127;
+        qmin = priv->qmin;
+        qmax = priv->qmax;
         break;
     case AV_CODEC_ID_VP9:
         qmin_cid = MPEG_CID(VPX_MIN_QP);
@@ -284,6 +303,19 @@ static int v4l2_send_frame(AVCodecContext *avctx, const AVFrame *frame)
     return ff_v4l2_context_enqueue_frame(output, frame);
 }
 
+static int get_free_output_buffers(V4L2Context *output)
+{
+    int cnt = 0;
+    int i;
+
+    for (i = 0; i < output->num_buffers; i++){
+        if (output->buffers[i].status == V4L2BUF_AVAILABLE)
+            cnt++;
+    }
+
+   return cnt;
+}
+
 static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
 {
     V4L2m2mContext *s = ((V4L2m2mPriv*)avctx->priv_data)->context;
@@ -295,13 +327,24 @@ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
     if (s->draining)
         goto dequeue;
 
+    bump_output_buffers(output);
+
+    if (get_free_output_buffers(output) == 0) {
+        return ff_v4l2_context_dequeue_packet(capture, avpkt, -1);
+    }
+
     if (!frame->buf[0]) {
         ret = ff_encode_get_frame(avctx, frame);
-        if (ret < 0 && ret != AVERROR_EOF)
-            return ret;
+        if (ret < 0) {
+            if (ret == AVERROR(EAGAIN))
+                return ff_v4l2_context_dequeue_packet(capture, avpkt, 0);
+            else if (ret != AVERROR_EOF)
+                return ret;
+        }
 
-        if (ret == AVERROR_EOF)
+        if (ret == AVERROR_EOF) {
             frame = NULL;
+        }
     }
 
     ret = v4l2_send_frame(avctx, frame);
@@ -327,8 +370,11 @@ static int v4l2_receive_packet(AVCodecContext *avctx, AVPacket *avpkt)
         }
     }
 
+    if (frame)
+        return ff_v4l2_context_dequeue_packet(capture, avpkt, 0);
+
 dequeue:
-    return ff_v4l2_context_dequeue_packet(capture, avpkt);
+    return ff_v4l2_context_dequeue_packet(capture, avpkt, -1);
 }
 
 static av_cold int v4l2_encode_init(AVCodecContext *avctx)
@@ -358,6 +404,7 @@ static av_cold int v4l2_encode_init(AVCodecContext *avctx)
     /* capture context */
     capture->av_codec_id = avctx->codec_id;
     capture->av_pix_fmt = AV_PIX_FMT_NONE;
+    s->pts_fifo = av_fifo_alloc2(PTS_BUFFER_LEN, sizeof(int64_t), 0);
 
     s->avctx = avctx;
     ret = ff_v4l2_m2m_codec_init(priv);
@@ -392,16 +439,97 @@ static av_cold int v4l2_encode_close(AVCodecContext *avctx)
 #define V4L_M2M_CAPTURE_OPTS \
     V4L_M2M_DEFAULT_OPTS,\
     { "num_capture_buffers", "Number of buffers in the capture context", \
-        OFFSET(num_capture_buffers), AV_OPT_TYPE_INT, {.i64 = 4 }, 4, INT_MAX, FLAGS }
+        OFFSET(num_capture_buffers), AV_OPT_TYPE_INT, {.i64 = 10 }, 4, INT_MAX, FLAGS }, \
+    {"g", "set the group of picture (GOP) size", OFFSET(gop_size), \
+	AV_OPT_TYPE_INT, {.i64 = 120 }, INT_MIN, INT_MAX, FLAGS }
 
 static const AVOption mpeg4_options[] = {
     V4L_M2M_CAPTURE_OPTS,
     FF_MPEG4_PROFILE_OPTS
+    { "qmax", "max qp value", OFFSET(qmax), AV_OPT_TYPE_INT, {.i64 = 31 }, 1, 31, FLAGS },
+    { "qmin", "min qp value", OFFSET(qmin), AV_OPT_TYPE_INT, {.i64 = 1 }, 1, 31, FLAGS },
     { NULL },
 };
 
 static const AVOption options[] = {
     V4L_M2M_CAPTURE_OPTS,
+    { NULL },
+};
+
+static const AVOption h264_options[] = {
+    V4L_M2M_CAPTURE_OPTS,
+    V4L_M2M_ENCODE_RC_OPTIONS,
+    V4L_M2M_ENCODE_GOP_OPTIONS,
+    { "qmax", "max qp value", OFFSET(qmax), AV_OPT_TYPE_INT, {.i64 = 51 }, 0, 51, FLAGS },
+    { "qmin", "min qp value", OFFSET(qmin), AV_OPT_TYPE_INT, {.i64 = 0 }, 0, 51, FLAGS },
+    { "profile", "Set h264 profile",
+        OFFSET(profile), AV_OPT_TYPE_INT,
+        { .i64 =  MPEG_VIDEO(H264_PROFILE_HIGH)}, 0, 0xffff, FLAGS, "profile" },
+    V4L_M2M_PROFILE("baseline", MPEG_VIDEO(H264_PROFILE_BASELINE)),
+    V4L_M2M_PROFILE("main",     MPEG_VIDEO(H264_PROFILE_MAIN)),
+    V4L_M2M_PROFILE("high",     MPEG_VIDEO(H264_PROFILE_HIGH)),
+    V4L_M2M_PROFILE("high10",   MPEG_VIDEO(H264_PROFILE_HIGH_10)),
+    { "level", "Set level (level_idc)",
+        OFFSET(level), AV_OPT_TYPE_INT,
+        { .i64 = MPEG_VIDEO(H264_LEVEL_1_0) }, 0, 0xffff, FLAGS, "level" },
+    V4L_M2M_LEVEL("1",   MPEG_VIDEO(H264_LEVEL_1_0)),
+    V4L_M2M_LEVEL("1.1", MPEG_VIDEO(H264_LEVEL_1_1)),
+    V4L_M2M_LEVEL("1.2", MPEG_VIDEO(H264_LEVEL_1_2)),
+    V4L_M2M_LEVEL("1.3", MPEG_VIDEO(H264_LEVEL_1_3)),
+    V4L_M2M_LEVEL("2",   MPEG_VIDEO(H264_LEVEL_2_0)),
+    V4L_M2M_LEVEL("2.1", MPEG_VIDEO(H264_LEVEL_2_1)),
+    V4L_M2M_LEVEL("2.2", MPEG_VIDEO(H264_LEVEL_2_2)),
+    V4L_M2M_LEVEL("3",   MPEG_VIDEO(H264_LEVEL_3_0)),
+    V4L_M2M_LEVEL("3.1", MPEG_VIDEO(H264_LEVEL_3_1)),
+    V4L_M2M_LEVEL("3.2", MPEG_VIDEO(H264_LEVEL_3_2)),
+    V4L_M2M_LEVEL("4",   MPEG_VIDEO(H264_LEVEL_4_0)),
+    V4L_M2M_LEVEL("4.1", MPEG_VIDEO(H264_LEVEL_4_1)),
+    V4L_M2M_LEVEL("4.2", MPEG_VIDEO(H264_LEVEL_4_2)),
+    V4L_M2M_LEVEL("5",   MPEG_VIDEO(H264_LEVEL_5_0)),
+    V4L_M2M_LEVEL("5.1", MPEG_VIDEO(H264_LEVEL_5_1)),
+    V4L_M2M_LEVEL("5.2", MPEG_VIDEO(H264_LEVEL_5_2)),
+    V4L_M2M_LEVEL("6",   MPEG_VIDEO(H264_LEVEL_6_0)),
+    V4L_M2M_LEVEL("6.1", MPEG_VIDEO(H264_LEVEL_6_1)),
+    V4L_M2M_LEVEL("6.2", MPEG_VIDEO(H264_LEVEL_6_2)),
+    { NULL },
+};
+
+static const AVOption hevc_options[] = {
+    V4L_M2M_CAPTURE_OPTS,
+    V4L_M2M_ENCODE_RC_OPTIONS,
+    V4L_M2M_ENCODE_GOP_OPTIONS,
+    { "qmax", "max qp value", OFFSET(qmax), AV_OPT_TYPE_INT, {.i64 = 51 }, 0, 51, FLAGS },
+    { "qmin", "min qp value", OFFSET(qmin), AV_OPT_TYPE_INT, {.i64 = 0 }, 0, 51, FLAGS },
+    { "profile", "Set hevc profile",
+        OFFSET(profile), AV_OPT_TYPE_INT,
+        { .i64 =  MPEG_VIDEO(HEVC_PROFILE_MAIN)}, 0, 0xffff, FLAGS, "profile" },
+    V4L_M2M_PROFILE("main",          MPEG_VIDEO(HEVC_PROFILE_MAIN)),
+    V4L_M2M_PROFILE("still_picutre", MPEG_VIDEO(HEVC_PROFILE_MAIN_STILL_PICTURE)),
+    V4L_M2M_PROFILE("main10",        MPEG_VIDEO(HEVC_PROFILE_MAIN_10)),
+    { "level", "Set level (level_idc)",
+        OFFSET(level), AV_OPT_TYPE_INT,
+        { .i64 = MPEG_VIDEO(HEVC_LEVEL_1) }, MPEG_VIDEO(H264_LEVEL_1_0), MPEG_VIDEO(H264_LEVEL_6_2), FLAGS, "level" },
+    V4L_M2M_LEVEL("1",   MPEG_VIDEO(HEVC_LEVEL_1)),
+    V4L_M2M_LEVEL("2",   MPEG_VIDEO(HEVC_LEVEL_2)),
+    V4L_M2M_LEVEL("2.1", MPEG_VIDEO(HEVC_LEVEL_2_1)),
+    V4L_M2M_LEVEL("3",   MPEG_VIDEO(HEVC_LEVEL_3)),
+    V4L_M2M_LEVEL("3.1", MPEG_VIDEO(HEVC_LEVEL_3_1)),
+    V4L_M2M_LEVEL("4",   MPEG_VIDEO(HEVC_LEVEL_4)),
+    V4L_M2M_LEVEL("4.1", MPEG_VIDEO(HEVC_LEVEL_4_1)),
+    V4L_M2M_LEVEL("5",   MPEG_VIDEO(HEVC_LEVEL_5)),
+    V4L_M2M_LEVEL("5.1", MPEG_VIDEO(HEVC_LEVEL_5_1)),
+    V4L_M2M_LEVEL("5.2", MPEG_VIDEO(HEVC_LEVEL_5_2)),
+    V4L_M2M_LEVEL("6",   MPEG_VIDEO(HEVC_LEVEL_6)),
+    V4L_M2M_LEVEL("6.1", MPEG_VIDEO(HEVC_LEVEL_6_1)),
+    V4L_M2M_LEVEL("6.2", MPEG_VIDEO(HEVC_LEVEL_6_2)),
+    { NULL },
+};
+
+static const AVOption vp8_options[] = {
+    V4L_M2M_CAPTURE_OPTS,
+    { "rc_enable", "rate control enable", OFFSET(rc_enable), AV_OPT_TYPE_INT, { .i64 = 1 }, 0, 1, FLAGS },
+    { "qmax", "max qp value", OFFSET(qmax), AV_OPT_TYPE_INT, {.i64 = 127 }, 0, 127, FLAGS },
+    { "qmin", "min qp value", OFFSET(qmin), AV_OPT_TYPE_INT, {.i64 = 0 }, 0, 127, FLAGS },
     { NULL },
 };
 
@@ -441,6 +569,7 @@ static const FFCodecDefault v4l2_m2m_defaults[] = {
 
 M2MENC(mpeg4,"MPEG4", mpeg4_options, AV_CODEC_ID_MPEG4);
 M2MENC(h263, "H.263", options,       AV_CODEC_ID_H263);
-M2MENC(h264, "H.264", options,       AV_CODEC_ID_H264);
-M2MENC(hevc, "HEVC",  options,       AV_CODEC_ID_HEVC);
-M2MENC(vp8,  "VP8",   options,       AV_CODEC_ID_VP8);
+M2MENC(h264, "H.264", h264_options,  AV_CODEC_ID_H264);
+M2MENC(hevc, "HEVC",  hevc_options,  AV_CODEC_ID_HEVC);
+M2MENC(vp8,  "VP8",   vp8_options,   AV_CODEC_ID_VP8);
+M2MENC(mjpeg,"MJPEG", options,       AV_CODEC_ID_MJPEG);

@@ -36,6 +36,62 @@
 
 #include "ffmpeg.h"
 
+static const char *const var_names[] = {
+    "in_w",   "iw",
+    "in_h",   "ih",
+    "out_w",  "ow",
+    "out_h",  "oh",
+    "a",
+    "sar",
+    "dar",
+    "hsub",
+    "vsub",
+    "ohsub",
+    "ovsub",
+    "n",
+    "t",
+    "pos",
+    "main_w",
+    "main_h",
+    "main_a",
+    "main_sar",
+    "main_dar", "mdar",
+    "main_hsub",
+    "main_vsub",
+    "main_n",
+    "main_t",
+    "main_pos",
+    NULL
+};
+
+enum var_name {
+    VAR_IN_W,   VAR_IW,
+    VAR_IN_H,   VAR_IH,
+    VAR_OUT_W,  VAR_OW,
+    VAR_OUT_H,  VAR_OH,
+    VAR_A,
+    VAR_SAR,
+    VAR_DAR,
+    VAR_HSUB,
+    VAR_VSUB,
+    VAR_OHSUB,
+    VAR_OVSUB,
+    VAR_N,
+    VAR_T,
+    VAR_POS,
+    VAR_S2R_MAIN_W,
+    VAR_S2R_MAIN_H,
+    VAR_S2R_MAIN_A,
+    VAR_S2R_MAIN_SAR,
+    VAR_S2R_MAIN_DAR, VAR_S2R_MDAR,
+    VAR_S2R_MAIN_HSUB,
+    VAR_S2R_MAIN_VSUB,
+    VAR_S2R_MAIN_N,
+    VAR_S2R_MAIN_T,
+    VAR_S2R_MAIN_POS,
+    VARS_NB
+};
+
 typedef struct DecoderPriv {
     Decoder             dec;
 
@@ -1519,11 +1575,101 @@ static int hw_device_setup_for_decode(DecoderPriv *dp,
     return 0;
 }
 
+static int parse_decoder_outfmt(AVCodecContext *avctx, char* command)
+{
+    int i,j;
+    const char *format_opt = strstr(command, "format=");
+
+    if (format_opt) {
+        const char *args;
+        char *key;
+        char *format;
+
+        args =  av_get_token(&format_opt, "[],;");
+        av_opt_get_key_value(&args, "=", ":", 0, &key, &format);
+
+        if (!strcmp(format, "yuv420p") || !strcmp(format, "nv12")) {
+            avctx->pix_fmt = av_get_pix_fmt(format);
+        }
+
+        av_free(key);
+        av_free(format);
+
+    }
+    return 0;
+}
+
+static void parse_scaler(AVCodecContext* avctx, AVCodec *codec, int *dsl_width, int *dsl_height)
+{
+    int orig_width = avctx->width;
+    int orig_height = avctx->height;
+
+    *dsl_width = 0;
+    *dsl_height = 0;
+
+    if (codec->priv_class) {
+        const AVOption *opt = av_opt_find(&codec->priv_class, "dslw", NULL, 0,
+                                        AV_OPT_SEARCH_CHILDREN | AV_OPT_SEARCH_FAKE_OBJ);
+        if (opt) {
+            int i,j;
+            for (i = 0; i < nb_filtergraphs; i++) {
+                FilterGraph *fg = filtergraphs[i];
+                for (j = 0; j < fg->nb_outputs; j++) {
+                    OutputFilter *ofilter = fg->outputs[j];
+                    const char *graph_desc = fg->graph_desc;
+                    if(graph_desc) {
+                        const char *scale_start = strstr(graph_desc, "scale=");
+                        if (scale_start) {
+                            AVExpr *w_pexpr;
+                            AVExpr *h_pexpr;
+                            const char *args;
+                            char *key;
+                            char *w_args;
+                            char *h_args;
+                            double iw = (double)orig_width;
+                            double ih = (double)orig_height;
+                            double var_values[VARS_NB] = {0.0,};
+
+                            args =  av_get_token(&scale_start, "[],;");
+                            av_opt_get_key_value(&args, "=", ":", 0, &key, &w_args);
+                            args++;
+                            h_args = args;
+
+                            var_values[VAR_IN_W]  = var_values[VAR_IW] = iw;
+                            var_values[VAR_IN_H]  = var_values[VAR_IH] = ih;
+                            var_values[VAR_A]     =  iw / ih;
+
+                            av_expr_parse(&w_pexpr, w_args, var_names,NULL,NULL,NULL,NULL,0,NULL);
+                            *dsl_width = av_expr_eval(w_pexpr, var_values, NULL);
+
+                            var_values[VAR_OUT_W] = var_values[VAR_OW] = (double)*dsl_width;
+                            var_values[VAR_A]     = (double) iw / ih;
+                            av_expr_parse(&h_pexpr, h_args, var_names,NULL,NULL,NULL,NULL,0,NULL);
+                            *dsl_height = av_expr_eval(h_pexpr, var_values, NULL);
+
+                            av_free(key);
+                            av_free(w_args);
+
+                            parse_decoder_outfmt(avctx, graph_desc);
+                        }
+
+                        if(*dsl_width && *dsl_height)
+                            return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 static int dec_open(DecoderPriv *dp, AVDictionary **dec_opts,
                     const DecoderOpts *o, AVFrame *param_out)
 {
     const AVCodec *codec = o->codec;
     int ret;
+    char value[8];
+    int dsl_width = 0;
+    int dsl_height = 0;
 
     dp->flags      = o->flags;
     dp->log_parent = o->log_parent;
@@ -1598,6 +1744,17 @@ static int dec_open(DecoderPriv *dp, AVDictionary **dec_opts,
     // we apply cropping outselves
     dp->apply_cropping          = dp->dec_ctx->apply_cropping;
     dp->dec_ctx->apply_cropping = 0;
+
+    parse_scaler(dp->dec_ctx, codec, &dsl_width, &dsl_height);
+
+    if (dsl_width && dsl_height) {
+        memset(value,0,8);
+        snprintf(value, 8, "%d",dsl_width);
+        av_dict_set(dec_opts, "dslw", value, 0);
+        memset(value,0,8);
+        snprintf(value, 8, "%d",dsl_height);
+        av_dict_set(dec_opts, "dslh", value, 0);
+    }
 
     if ((ret = avcodec_open2(dp->dec_ctx, codec, NULL)) < 0) {
         av_log(dp, AV_LOG_ERROR, "Error while opening decoder: %s\n",

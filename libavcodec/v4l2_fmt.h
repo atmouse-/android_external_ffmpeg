@@ -28,8 +28,15 @@
 #include "libavutil/pixfmt.h"
 #include "codec_id.h"
 
+#ifndef V4L2_PIX_FMT_P010M
+#define V4L2_PIX_FMT_P010M v4l2_fourcc('M', '0', '1', '0')
+#endif
+
 enum AVPixelFormat ff_v4l2_format_v4l2_to_avfmt(uint32_t v4l2_fmt, enum AVCodecID avcodec);
 uint32_t ff_v4l2_format_avcodec_to_v4l2(enum AVCodecID avcodec);
 uint32_t ff_v4l2_format_avfmt_to_v4l2(enum AVPixelFormat avfmt);
+enum AVPixelFormat ff_v4l2_format_avfmt_adjust(enum AVPixelFormat avfmt);
+uint32_t ff_v4l2_format_avfmt_to_drm(enum AVPixelFormat avfmt);
+uint32_t GetRowBpp(uint32_t format, int32_t plane);
 
 #endif /* AVCODEC_V4L2_FMT_H*/

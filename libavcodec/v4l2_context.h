@@ -34,6 +34,9 @@
 #include "packet.h"
 #include "v4l2_buffers.h"
 
+#define V4L2_DEFAULT_CAPTURE_BUFFERS  10
+#define V4L2_EXTRA_BUFFERING    4
+
 typedef struct V4L2Context {
     /**
      * context name.
@@ -93,6 +96,15 @@ typedef struct V4L2Context {
      */
     int done;
 
+    int support_dma_buf;
+    AVBufferRef *hwdevice;
+    AVBufferRef *hwframes;
+
+    int field;
+    int memory;
+
+    V4L2DmabufPool* dma_pool;
+
 } V4L2Context;
 
 /**
@@ -148,7 +160,7 @@ int ff_v4l2_context_set_status(V4L2Context* ctx, uint32_t cmd);
  * @param[inout] pkt The AVPacket to dequeue to.
  * @return 0 in case of success, AVERROR(EAGAIN) if no buffer was ready, another negative error in case of error.
  */
-int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt);
+int ff_v4l2_context_dequeue_packet(V4L2Context* ctx, AVPacket* pkt, int timeout);
 
 /**
  * Dequeues a buffer from a V4L2Context to an AVFrame.
@@ -184,4 +196,32 @@ int ff_v4l2_context_enqueue_packet(V4L2Context* ctx, const AVPacket* pkt);
  */
 int ff_v4l2_context_enqueue_frame(V4L2Context* ctx, const AVFrame* f);
 
+/**
+ * Initializes the hw context of V4L2Context.
+ *
+ * @param[in] ctx A pointer to a V4L2Context. See V4L2Context description for required variables.
+ * @return 0 in case of success, a negative value representing the error otherwise.
+ */
+int ff_v4l2_context_init_hw_ctx(V4L2Context *ctx);
+
+/**
+ * Releases the hw context of V4L2Context.
+ *
+ * @param[in] ctx A pointer to a V4L2Context.
+ */
+void ff_v4l2_context_uninit_hw_ctx(V4L2Context *ctx);
+
+/**
+ * check if more output buffers can be used
+ *
+ * @param[in] ctx A pointer to a V4L2Context.
+ */
+void bump_output_buffers(V4L2Context *ctx);
+
+/**
+ * search one free v4l2buf
+ *
+ * @param[in] ctx A pointer to a V4L2Context.
+ */
+V4L2Buffer* ff_v4l2_get_free_buffer(V4L2Context *ctx);
 #endif // AVCODEC_V4L2_CONTEXT_H

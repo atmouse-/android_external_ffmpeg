@@ -61,6 +61,17 @@ static inline int v4l2_mplane_video(struct v4l2_capability *cap)
     return 0;
 }
 
+static void v4l2_set_colorspace(V4L2m2mContext *s)
+{
+    AVCodecContext *avctx = s->avctx;
+
+    if (av_codec_is_encoder(avctx->codec))
+        v4l2_set_color_parameters(&s->output, avctx->color_primaries, avctx->colorspace,
+                                  avctx->color_range, avctx->color_trc);
+
+    return;
+}
+
 static int v4l2_prepare_contexts(V4L2m2mContext *s, int probe)
 {
     struct v4l2_capability cap;
@@ -86,12 +97,14 @@ static int v4l2_prepare_contexts(V4L2m2mContext *s, int probe)
     if (v4l2_mplane_video(&cap)) {
         s->capture.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
         s->output.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+        v4l2_set_colorspace(s);
         return 0;
     }
 
     if (v4l2_splane_video(&cap)) {
         s->capture.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         s->output.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+        v4l2_set_colorspace(s);
         return 0;
     }
 
@@ -280,6 +293,9 @@ int ff_v4l2_m2m_codec_end(V4L2m2mPriv *priv)
     }
 
     ff_v4l2_context_release(&s->output);
+
+    if (s->pts_fifo)
+        av_fifo_freep2(&s->pts_fifo);
 
     s->self_ref = NULL;
     ff_refstruct_unref(&priv->context);
