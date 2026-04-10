@@ -30,6 +30,7 @@
 #include "codec_internal.h"
 #include "libavcodec/decode.h"
 #include "libavcodec/internal.h"
+#include "libavutil/mem.h"
 #include "hwconfig.h"
 #include "libavutil/hwcontext.h"
 #include "libavutil/hwcontext_drm.h"

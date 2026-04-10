@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include "libavutil/mem.h"
 #include "v4l2_dma_pool.h"
 
 static inline V4L2m2mContext *ctx_to_m2mctx(V4L2Context *ctx)
