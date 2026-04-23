@@ -349,16 +349,16 @@ void v4l2_set_color_parameters(V4L2Context *ctx, int color_primaries, int colors
             xfer = V4L2_XFER_FUNC_SRGB;
             break;
         case AVCOL_TRC_GAMMA22:
-            xfer = V4L2_COLORSPACE_470_SYSTEM_M;
+            xfer = V4L2_XFER_FUNC_709;
             break;
         case AVCOL_TRC_GAMMA28:
-            xfer = V4L2_COLORSPACE_470_SYSTEM_BG;
+            xfer = V4L2_XFER_FUNC_709;
             break;
         case AVCOL_TRC_SMPTE170M:
-            xfer = V4L2_COLORSPACE_SMPTE170M;
+            xfer = V4L2_XFER_FUNC_709;
             break;
         case AVCOL_TRC_SMPTE240M:
-            xfer = V4L2_COLORSPACE_SMPTE240M;
+            xfer = V4L2_XFER_FUNC_SMPTE240M;
             break;
         case AVCOL_TRC_SMPTE2084:
             xfer = V4L2_XFER_FUNC_SMPTE2084;

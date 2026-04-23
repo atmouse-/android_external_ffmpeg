@@ -24,6 +24,7 @@
 #include <linux/videodev2.h>
 #include <search.h>
 #include "v4l2_fmt.h"
+#include "mvx-v4l2-controls.h"
 
 #ifndef V4L2_PIX_FMT_AV1
 #define V4L2_PIX_FMT_AV1 v4l2_fourcc('A', 'V', '0', '1')
