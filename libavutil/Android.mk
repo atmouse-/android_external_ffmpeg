@@ -16,9 +16,10 @@ include $(LOCAL_PATH)/../android/build.mk
 ifeq ($(CONFIG_VAAPI),yes)
 LOCAL_SHARED_LIBRARIES +=	\
 	libva \
-	libva-android \
-	libdrm
+	libva-android
 endif
+
+LOCAL_SHARED_LIBRARIES += libdrm
 
 ifeq ($(CONFIG_VULKAN),yes)
   LOCAL_HEADER_LIBRARIES += hwvulkan_headers
@@ -39,9 +40,10 @@ include $(LOCAL_PATH)/../android/build.mk
 ifeq ($(CONFIG_VAAPI),yes)
 LOCAL_SHARED_LIBRARIES +=	\
 	libva \
-	libva-android \
-	libdrm
+	libva-android
 endif
+
+LOCAL_SHARED_LIBRARIES += libdrm
 
 ifeq ($(CONFIG_VULKAN),yes)
   LOCAL_HEADER_LIBRARIES += hwvulkan_headers
